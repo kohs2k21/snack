@@ -10,7 +10,8 @@
       /* Inter 폰트 사용 설정 */
       body {
         font-family: "Inter", sans-serif;
-        background-color: #f7f3e8;
+        /* 전체 배경을 프로젝트의 background.jpg로 설정 */
+        background: url("background.jpg") center/cover no-repeat fixed;
       }
 
       /* 게임 영역 스타일 */
@@ -21,9 +22,20 @@
         height: 85vh; /* 뷰포트 높이의 85% */
         margin: 0 auto;
         overflow: hidden;
-        background-color: #1e3a8a; /* 짙은 남색 배경 */
+        background-color: #00000077; /* 짙은 남색 배경 */
         border-radius: 1.5rem;
         box-shadow: 0 10px 20px rgba(0, 0, 0, 0.4);
+      }
+
+      /* 게임 렌더링용 캔버스 (아이템 컷, 파티클 렌더링) */
+      #game-canvas {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        z-index: 5; /* 아이템 DOM(이미지) 위에 렌더링하여 분할 애니메이션을 보여줌 */
+        pointer-events: none;
       }
 
       /* 날아다니는 음식 아이템 스타일 */
@@ -62,11 +74,16 @@
         opacity: 0;
       }
 
-      /* 스코어/라이프 영역 고정 */
+      /* 스코어/라이프 영역 고정 - 게임 영역과 동일한 최대 너비로 중앙 정렬 */
       #status-bar {
         position: sticky;
         top: 0;
         z-index: 20;
+        width: 100%;
+        max-width: 600px; /* 게임 영역과 동일한 최대 너비 유지 */
+        margin: 0 auto; /* 가운데 정렬 */
+        left: 0;
+        right: 0;
       }
 
       /* 게임 오버/시작 화면 스타일 */
@@ -141,12 +158,82 @@
       const GGWOBAROU_IMG_URL = "guba.png";
       // 치즈볼 (Avoid): cheese.png (로컬)
       const CHEESEBALL_IMG_URL = "cheese.png";
+      // 슬라이스 효과음 (로컬)
+      const SWORD_SOUND_URL = "sword.mp3";
+      const SWORD_AUDIO = new Audio(SWORD_SOUND_URL);
+      SWORD_AUDIO.preload = "auto";
+      // 안전 로드 시도
+      try {
+        SWORD_AUDIO.load();
+      } catch (e) {
+        /* ignore */
+      }
+      // 먹는 소리와 폭발 소리 파일
+      const EAT_SOUND_URL = "Food Eat 03.wav"; // 프로젝트 폴더에 이 파일을 넣어주세요
+      const EXPLOSION_SOUND_URL = "Explosion Medium.wav"; // 프로젝트 폴더에 이 파일을 넣어주세요
+      const EAT_AUDIO = new Audio(EAT_SOUND_URL);
+      const EXPLOSION_AUDIO = new Audio(EXPLOSION_SOUND_URL);
+      EAT_AUDIO.preload = "auto";
+      EXPLOSION_AUDIO.preload = "auto";
+      try {
+        EAT_AUDIO.load();
+      } catch (e) {}
+      try {
+        EXPLOSION_AUDIO.load();
+      } catch (e) {}
+
+      // 먹는 소리와 sword를 번갈아 재생하기 위한 토글
+      let eatToggle = false;
+
+      function playAudioClone(baseAudio, volume = 0.9) {
+        try {
+          if (baseAudio && baseAudio.cloneNode) {
+            const s = baseAudio.cloneNode();
+            s.volume = volume;
+            s.play().catch(() => {});
+            return;
+          }
+        } catch (e) {}
+        try {
+          new Audio(baseAudio.src || baseAudio).play().catch(() => {});
+        } catch (e) {}
+      }
+
+      function playSword() {
+        playAudioClone(SWORD_AUDIO, 0.9);
+      }
+      function playEat() {
+        playAudioClone(EAT_AUDIO, 0.9);
+      }
+      function playExplosion() {
+        playAudioClone(EXPLOSION_AUDIO, 0.9);
+      }
       // 이미지 로드 실패 시 대체 텍스트
       const PLACEHOLDER_IMG =
         "https://placehold.co/80x80/6366f1/ffffff?text=FOOD";
 
       // 전역 변수 설정
       const GAME_AREA = document.getElementById("game-area");
+      // 캔버스 추가 및 초기화
+      let gameCanvas = document.createElement("canvas");
+      gameCanvas.id = "game-canvas";
+      GAME_AREA.appendChild(gameCanvas);
+      const ctx = gameCanvas.getContext && gameCanvas.getContext("2d");
+      if (!ctx) {
+        console.warn(
+          "Canvas 2D context not available. Visual effects disabled."
+        );
+      }
+      function resizeCanvas() {
+        const dpr = window.devicePixelRatio || 1;
+        gameCanvas.width = Math.floor(GAME_AREA.clientWidth * dpr);
+        gameCanvas.height = Math.floor(GAME_AREA.clientHeight * dpr);
+        gameCanvas.style.width = GAME_AREA.clientWidth + "px";
+        gameCanvas.style.height = GAME_AREA.clientHeight + "px";
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener("resize", resizeCanvas);
+      resizeCanvas();
       const OVERLAY = document.getElementById("overlay");
       const START_BUTTON = document.getElementById("start-button");
       const OVERLAY_MESSAGE = document.getElementById("overlay-message");
@@ -161,6 +248,96 @@
       let itemCounter = 0;
       let gameLoopInterval;
       let itemSpawnInterval;
+      let rafId = null;
+
+      // 파티클 시스템
+      const particles = [];
+      function spawnParticles(x, y, color) {
+        for (let i = 0; i < 12; i++) {
+          particles.push({
+            x: x,
+            y: y,
+            vx: (Math.random() - 0.5) * 6,
+            vy: (Math.random() - 0.6) * 5,
+            life: 30 + Math.floor(Math.random() * 20),
+            color: color,
+            size: 1.5 + Math.random() * 3,
+          });
+        }
+      }
+
+      // 이미지 프리로드 (DOM img 대신 사용)
+      const IMG_CACHE = {};
+      function preloadImage(src) {
+        return new Promise((res) => {
+          if (IMG_CACHE[src]) return res(IMG_CACHE[src]);
+          const i = new Image();
+          i.src = src;
+          i.onload = () => {
+            IMG_CACHE[src] = i;
+            res(i);
+          };
+          i.onerror = () => {
+            // 대체 이미지
+            const fallback = new Image();
+            fallback.src = PLACEHOLDER_IMG;
+            IMG_CACHE[src] = fallback;
+            res(fallback);
+          };
+        });
+      }
+
+      // preload common images
+      preloadImage(GGWOBAROU_IMG_URL);
+      preloadImage(CHEESEBALL_IMG_URL);
+
+      // 재생 유틸: 미리 로드한 오디오를 클론해서 재생 (중첩 가능)
+      function playSword() {
+        try {
+          if (SWORD_AUDIO && SWORD_AUDIO.cloneNode) {
+            const s = SWORD_AUDIO.cloneNode();
+            s.volume = 0.9;
+            s.play().catch(() => {});
+            return;
+          }
+        } catch (e) {}
+        // 폴백
+        try {
+          new Audio(SWORD_SOUND_URL).play().catch(() => {});
+        } catch (e) {}
+      }
+
+      function updateAndRenderParticles() {
+        for (let i = particles.length - 1; i >= 0; i--) {
+          const p = particles[i];
+          p.vy += 0.18; // 중력 (완화)
+          p.x += p.vx;
+          p.y += p.vy;
+          p.life--;
+          if (p.life <= 0) particles.splice(i, 1);
+        }
+
+        if (!ctx) return;
+        // 렌더
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+        particles.forEach((p) => {
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.restore();
+      }
+
+      // 화면 플래시(화려한 이펙트)
+      let flash = { life: 0, x: 0, y: 0, maxR: 0 };
+      function triggerFlash(x, y) {
+        flash.life = 20;
+        flash.x = x;
+        flash.y = y;
+        flash.maxR = 60 + Math.random() * 80;
+      }
 
       // 터치/마우스 슬라이스 감지 변수
       let isSlicing = false;
@@ -169,9 +346,9 @@
 
       // 게임 설정 값
       const MAX_LIVES = 3;
-      const ITEM_WIDTH = 80;
-      const ITEM_HEIGHT = 80;
-      const GRAVITY = 0.5; // 중력 가속도 (아래로 작용)
+      const ITEM_WIDTH = 100;
+      const ITEM_HEIGHT = 100;
+      const GRAVITY = 0.2; // 중력 가속도 (아래로 작용) - 낮춰서 더 높이 올라가도록
 
       // ====================================================================
       // 1. 게임 상태 및 UI 업데이트
@@ -180,6 +357,16 @@
       /** 게임 상태 초기화 및 시작 */
       function startGame() {
         if (isGameRunning) return;
+
+        // 안전: 재시작 시 기존 타이머 정리
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        if (itemSpawnInterval) {
+          clearInterval(itemSpawnInterval);
+          itemSpawnInterval = null;
+        }
 
         score = 0;
         lives = MAX_LIVES;
@@ -193,14 +380,19 @@
         updateUI();
 
         // 게임 루프 및 아이템 생성 시작
-        gameLoopInterval = setInterval(gameLoop, 1000 / 60); // 60 FPS
-        itemSpawnInterval = setInterval(spawnItem, 1500); // 1.5초마다 아이템 생성
+        itemSpawnInterval = setInterval(spawnItem, 2200); // 2.2초마다 아이템 생성 (스폰 빈도 완화)
+        // requestAnimationFrame 루프 시작
+        function rafLoop() {
+          gameLoop();
+          rafId = requestAnimationFrame(rafLoop);
+        }
+        rafLoop();
       }
 
       /** 게임 오버 처리 */
       function gameOver() {
         isGameRunning = false;
-        clearInterval(gameLoopInterval);
+        if (rafId) cancelAnimationFrame(rafId);
         clearInterval(itemSpawnInterval);
 
         OVERLAY_MESSAGE.innerHTML = `게임 오버! 최종 점수: ${score}점`;
@@ -243,10 +435,10 @@
         // X 위치: 화면 중앙 ~ 좌우 랜덤하게 시작
         const startX = Math.random() * (gameWidth - ITEM_WIDTH);
 
-        // 초기 속도: 위로 솟아오르는 힘
-        const velocityY = 18 + Math.random() * 5;
-        const velocityX = (Math.random() - 0.5) * 6; // 좌우 이동 속도
-        const rotationSpeed = (Math.random() - 0.5) * 5; // 회전 속도
+        // 초기 속도: 위로 솟아오르는 힘 (조정: 약간 높여서 더 높은 궤적을 만듦, 하지만 전체 속도는 완화)
+        const velocityY = 14 + Math.random() * 4; // 14~18, 약간 높여 최고점 증가
+        const velocityX = (Math.random() - 0.5) * 2; // 수평 속도 더 줄임
+        const rotationSpeed = (Math.random() - 0.5) * 2; // 회전 속도 완화
 
         const itemEl = document.createElement("div");
         itemEl.className = `food-item ${type}`;
@@ -311,6 +503,8 @@
             // 화면 밖으로 나갔으면 제거 대기
             item.isSliced = true;
             item.element.classList.add("fade-out");
+            // DOM에서 즉시 제거하지 말고 캔버스로 페이드 아웃 애니메이션 처리
+            sliceImageFallback(item);
           }
 
           // 좌우 경계 처리
@@ -340,10 +534,12 @@
         lastY = clientY - rect.top;
 
         SLICE_TRAIL.style.opacity = "1";
-        SLICE_TRAIL.style.width = "10px";
-        SLICE_TRAIL.style.height = "10px";
-        SLICE_TRAIL.style.left = `${lastX - 5}px`;
-        SLICE_TRAIL.style.top = `${lastY - 5}px`;
+        SLICE_TRAIL.style.width = "18px";
+        SLICE_TRAIL.style.height = "18px";
+        SLICE_TRAIL.style.left = `${lastX - 9}px`;
+        SLICE_TRAIL.style.top = `${lastY - 9}px`;
+        SLICE_TRAIL.style.background =
+          "radial-gradient(circle at 30% 30%, rgba(255,255,255,0.95), rgba(255,200,80,0.9))";
       }
 
       /** 슬라이스 중 이동 */
@@ -403,23 +599,50 @@
 
       /** 아이템이 베어졌을 때 처리 */
       function handleSliceHit(item) {
+        // 슬라이스 처리: DOM 이미지를 캔버스로 복사해 두 조각으로 분할 후 애니메이션
+        if (item.isSliced) return;
         item.isSliced = true;
-        item.element.classList.add("fade-out");
+        const rect = item.element.getBoundingClientRect();
+        const gameRect = GAME_AREA.getBoundingClientRect();
+        const cx = rect.left - gameRect.left + rect.width / 2;
+        const cy = rect.top - gameRect.top + rect.height / 2;
 
+        // 표시 피드백 및 파티클
         if (item.isTarget) {
-          // 꿔바로우(Target)를 베었을 때: 점수 획득
           score++;
           updateUI();
           showFeedback("+1", item.x, item.y, "#4caf50");
+          spawnParticles(cx, cy, "#a7f3d0");
+          triggerFlash(cx, cy);
+          // 먹는 소리와 칼 소리를 번갈아 재생
+          if (eatToggle) {
+            playSword();
+          } else {
+            playEat();
+          }
+          eatToggle = !eatToggle;
         } else {
-          // 치즈볼(Avoid)을 베었을 때: 목숨 감소
           loseLife();
           showFeedback("X BOMB!", item.x, item.y, "#f44336");
+          spawnParticles(cx, cy, "#ffd7d7");
+          triggerFlash(cx, cy);
+          // 치즈볼을 베면 폭발 소리 재생
+          playExplosion();
         }
 
-        setTimeout(() => {
-          item.element.remove();
-        }, 100);
+        // 실제 컷 애니메이션 수행
+        sliceImage(
+          item.element,
+          rect.left - gameRect.left,
+          rect.top - gameRect.top,
+          rect.width,
+          rect.height,
+          cx,
+          cy
+        );
+
+        // DOM 요소는 즉시 제거
+        item.element.remove();
       }
 
       /** 점수 획득/목숨 감소 시 피드백 표시 */
@@ -455,9 +678,175 @@
 
       /** 게임의 메인 루프 (60FPS) */
       function gameLoop() {
+        // 캔버스 초기화(투명)
+        ctx.clearRect(0, 0, gameCanvas.width, gameCanvas.height);
+
         if (isGameRunning) {
           updateItems();
         }
+
+        // 플래시 렌더 (가장 먼저, 밝은 번쩍임)
+        if (flash.life > 0) {
+          flash.life--;
+          const t = flash.life / 20;
+          const r = flash.maxR * (1 - t);
+          ctx.save();
+          ctx.globalCompositeOperation = "lighter";
+          const g = ctx.createRadialGradient(
+            flash.x,
+            flash.y,
+            0,
+            flash.x,
+            flash.y,
+            r
+          );
+          g.addColorStop(0, `rgba(255,255,220,${0.9 * (1 - t)})`);
+          g.addColorStop(0.5, `rgba(255,200,80,${0.6 * (1 - t)})`);
+          g.addColorStop(1, `rgba(255,150,50,${0.0})`);
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(flash.x, flash.y, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // 파티클 및 스플릿 조각 렌더
+        renderSplitPieces();
+        updateAndRenderParticles();
+      }
+
+      // 분할된 이미지 조각 관리
+      const splitPieces = [];
+      function renderSplitPieces() {
+        for (let i = splitPieces.length - 1; i >= 0; i--) {
+          const p = splitPieces[i];
+          p.vy += 0.32; // gravity (완화)
+          p.vx *= 0.995;
+          p.x += p.vx;
+          p.y += p.vy;
+          p.rotation += p.vr;
+
+          ctx.save();
+          ctx.translate(p.x + p.w / 2, p.y + p.h / 2);
+          ctx.rotate((p.rotation * Math.PI) / 180);
+          ctx.drawImage(p.canvas, -p.w / 2, -p.h / 2, p.w, p.h);
+          ctx.restore();
+
+          p.life--;
+          if (p.life <= 0) splitPieces.splice(i, 1);
+        }
+      }
+
+      // 이미지 분할 수행: 원본 DOM imgElement 위치에서 캔버스로 복사해 두 조각을 생성
+      function sliceImage(domEl, x, y, w, h, cx, cy) {
+        // domEl 안의 <img> 태그를 찾음(원본 src 사용)
+        const imgTag = domEl.querySelector("img");
+        const src = imgTag ? imgTag.src : null;
+        const dpr = window.devicePixelRatio || 1;
+        if (!src) return;
+
+        const img = IMG_CACHE[src];
+        if (!img) {
+          // 아직 로드되지 않았으면 preload 후 다시 호출
+          preloadImage(src).then(() => sliceImage(domEl, x, y, w, h, cx, cy));
+          return;
+        }
+
+        // 오프스크린 캔버스에 원본 그리기 (dpr 고려)
+        const off = document.createElement("canvas");
+        off.width = Math.ceil(w * dpr);
+        off.height = Math.ceil(h * dpr);
+        off.style.width = w + "px";
+        off.style.height = h + "px";
+        const offCtx = off.getContext("2d");
+        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        // 이미지가 로드되어 있지 않으면 대체 처리
+        try {
+          offCtx.drawImage(img, 0, 0, w, h);
+        } catch (e) {
+          offCtx.fillStyle = "#ddd";
+          offCtx.fillRect(0, 0, w, h);
+        }
+
+        // 절단선을 임의로 랜덤한 각도로 생성 (더 정교하게 하려면 슬라이스 벡터 사용)
+        const angle = (Math.random() - 0.5) * 0.8; // 라디안
+        const mid = { x: w / 2, y: h / 2 };
+
+        // 왼쪽 조각 캔버스
+        const leftCan = document.createElement("canvas");
+        leftCan.width = Math.ceil(w * dpr);
+        leftCan.height = Math.ceil(h * dpr);
+        leftCan.style.width = w + "px";
+        leftCan.style.height = h + "px";
+        const lctx = leftCan.getContext("2d");
+        lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        lctx.save();
+        lctx.beginPath();
+        lctx.moveTo(0, 0);
+        lctx.lineTo(w, 0);
+        lctx.lineTo(w, h);
+        lctx.lineTo(0, h);
+        lctx.closePath();
+        // 마스크: 단순히 왼쪽 절반
+        lctx.rect(0, 0, w / 2, h);
+        lctx.clip();
+        lctx.drawImage(off, 0, 0);
+        lctx.restore();
+
+        // 오른쪽 조각 캔버스
+        const rightCan = document.createElement("canvas");
+        rightCan.width = Math.ceil(w * dpr);
+        rightCan.height = Math.ceil(h * dpr);
+        rightCan.style.width = w + "px";
+        rightCan.style.height = h + "px";
+        const rctx = rightCan.getContext("2d");
+        rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        rctx.save();
+        rctx.rect(w / 2, 0, w / 2, h);
+        rctx.clip();
+        rctx.drawImage(off, 0, 0);
+        rctx.restore();
+
+        // 조각을 splitPieces에 추가 (속도 완화)
+        const speed = 3 + Math.random() * 4;
+        splitPieces.push({
+          canvas: leftCan,
+          x: x,
+          y: y,
+          w: w,
+          h: h,
+          vx: -speed + (Math.random() - 0.5) * 1.5,
+          vy: -4 - Math.random() * 4,
+          vr: -3 + Math.random() * 6,
+          life: 50 + Math.floor(Math.random() * 30),
+        });
+
+        splitPieces.push({
+          canvas: rightCan,
+          x: x,
+          y: y,
+          w: w,
+          h: h,
+          vx: speed + (Math.random() - 0.5) * 1.5,
+          vy: -4 - Math.random() * 4,
+          vr: -3 + Math.random() * 6,
+          life: 50 + Math.floor(Math.random() * 30),
+        });
+      }
+
+      // 아이템이 놓쳤을 때 DOM 제거 대신 캔버스에 가볍게 깔리는 이펙트
+      function sliceImageFallback(item) {
+        const rect = item.element.getBoundingClientRect();
+        const gameRect = GAME_AREA.getBoundingClientRect();
+        sliceImage(
+          item.element,
+          rect.left - gameRect.left,
+          rect.top - gameRect.top,
+          rect.width,
+          rect.height,
+          rect.left - gameRect.left + rect.width / 2,
+          rect.top - gameRect.top + rect.height / 2
+        );
       }
 
       // --- 이벤트 리스너 설정 ---
@@ -491,5 +880,12 @@
 
       window.onload = updateUI;
     </script>
+    <!--
+      사용/테스트 안내:
+      - 이 파일과 같은 폴더에 `background.jpg`, `guba.png`, `cheese.png` 를 두세요.
+      - 브라우저(로컬 파일)에서 `index.html`을 열면 게임을 시작할 수 있습니다.
+      - 캔버스 효과는 브라우저의 devicePixelRatio를 고려하며, 이미지는 로컬에서 로드되어야 정상적으로 그려집니다.
+      - 문제가 있을 경우 개발자 콘솔을 열어 오류 메시지를 확인하세요.
+    -->
   </body>
 </html>
