@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>꿔바로우 슬라이스</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      /* Inter 폰트 사용 설정 */
+      body {
+        font-family: "Inter", sans-serif;
+        background-color: #f7f3e8;
+      }
+
+      /* 게임 영역 스타일 */
+      #game-area {
+        position: relative;
+        width: 100%;
+        max-width: 600px;
+        height: 85vh; /* 뷰포트 높이의 85% */
+        margin: 0 auto;
+        overflow: hidden;
+        background-color: #1e3a8a; /* 짙은 남색 배경 */
+        border-radius: 1.5rem;
+        box-shadow: 0 10px 20px rgba(0, 0, 0, 0.4);
+      }
+
+      /* 날아다니는 음식 아이템 스타일 */
+      .food-item {
+        position: absolute;
+        width: 80px;
+        height: 80px;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        user-select: none;
+        cursor: pointer;
+        transition: opacity 0.1s;
+        /* transform은 JS에서 제어 */
+      }
+
+      /* 이미지 기본 스타일 (아이템 이미지 커버) */
+      .food-item img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover; /* 이미지가 아이템 영역을 꽉 채우도록 */
+        border-radius: 50%;
+        filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.5));
+      }
+
+      /* 슬라이스 시 보여줄 잔상 (Slicing trail) */
+      #slice-trail {
+        position: absolute;
+        z-index: 10;
+        pointer-events: none;
+        border-radius: 9999px;
+        background-color: rgba(255, 255, 255, 0.8);
+        box-shadow: 0 0 15px rgba(255, 255, 255, 0.5);
+        transition: width 0.05s, height 0.05s, opacity 0.1s;
+        opacity: 0;
+      }
+
+      /* 스코어/라이프 영역 고정 */
+      #status-bar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+      }
+
+      /* 게임 오버/시작 화면 스타일 */
+      #overlay {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background-color: rgba(0, 0, 0, 0.7);
+        z-index: 30;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        border-radius: 1.5rem;
+      }
+
+      .fade-out {
+        opacity: 0;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body class="p-4 flex flex-col min-h-screen">
+    <div id="game-container" class="w-full max-w-600px mx-auto flex-grow">
+      <!-- 상태 표시줄 (스코어, 목숨) -->
+      <div
+        id="status-bar"
+        class="flex justify-between items-center p-3 bg-white rounded-t-xl shadow-lg border-b-4 border-gray-200"
+      >
+        <div id="score-display" class="text-2xl font-bold text-gray-800">
+          점수: 0
+        </div>
+        <div id="lives-display" class="text-2xl font-bold text-red-600">
+          목숨: ❤️❤️❤️
+        </div>
+      </div>
+
+      <!-- 게임 영역 -->
+      <div id="game-area" class="mt-0">
+        <!-- 슬라이스 잔상 (Slice Trail) -->
+        <div id="slice-trail"></div>
+
+        <!-- 오버레이 (시작/게임 오버 화면) -->
+        <div id="overlay">
+          <h1 class="text-5xl font-extrabold text-white mb-4">
+            엄청난 땡글이의 식탐 - <br />
+            꿔바로우
+          </h1>
+          <p id="overlay-message" class="text-xl text-yellow-300 mb-8">
+            꿔바로우를 베고, 치즈볼은 피하세요!
+          </p>
+          <button
+            id="start-button"
+            class="bg-green-500 hover:bg-green-600 text-white text-3xl font-bold py-4 px-10 rounded-full shadow-2xl transition duration-300 transform hover:scale-105 active:scale-95"
+          >
+            게임 시작!
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <footer class="text-center text-sm text-gray-600 mt-4 pb-4">
+      HHB is ddangle.
+    </footer>
+
+    <script type="text/javascript">
+      // --- 이미지 URL (로컬 파일 참조) ---
+      // 꿔바로우 (Target): guba.png (로컬)
+      const GGWOBAROU_IMG_URL = "guba.png";
+      // 치즈볼 (Avoid): cheese.png (로컬)
+      const CHEESEBALL_IMG_URL = "cheese.png";
+      // 이미지 로드 실패 시 대체 텍스트
+      const PLACEHOLDER_IMG =
+        "https://placehold.co/80x80/6366f1/ffffff?text=FOOD";
+
+      // 전역 변수 설정
+      const GAME_AREA = document.getElementById("game-area");
+      const OVERLAY = document.getElementById("overlay");
+      const START_BUTTON = document.getElementById("start-button");
+      const OVERLAY_MESSAGE = document.getElementById("overlay-message");
+      const SCORE_DISPLAY = document.getElementById("score-display");
+      const LIVES_DISPLAY = document.getElementById("lives-display");
+      const SLICE_TRAIL = document.getElementById("slice-trail");
+
+      let score = 0;
+      let lives = 3;
+      let isGameRunning = false;
+      let items = [];
+      let itemCounter = 0;
+      let gameLoopInterval;
+      let itemSpawnInterval;
+
+      // 터치/마우스 슬라이스 감지 변수
+      let isSlicing = false;
+      let lastX = 0;
+      let lastY = 0;
+
+      // 게임 설정 값
+      const MAX_LIVES = 3;
+      const ITEM_WIDTH = 80;
+      const ITEM_HEIGHT = 80;
+      const GRAVITY = 0.5; // 중력 가속도 (아래로 작용)
+
+      // ====================================================================
+      // 1. 게임 상태 및 UI 업데이트
+      // ====================================================================
+
+      /** 게임 상태 초기화 및 시작 */
+      function startGame() {
+        if (isGameRunning) return;
+
+        score = 0;
+        lives = MAX_LIVES;
+        isGameRunning = true;
+        items = [];
+
+        // 모든 기존 아이템 제거
+        GAME_AREA.querySelectorAll(".food-item").forEach((el) => el.remove());
+
+        OVERLAY.classList.add("fade-out");
+        updateUI();
+
+        // 게임 루프 및 아이템 생성 시작
+        gameLoopInterval = setInterval(gameLoop, 1000 / 60); // 60 FPS
+        itemSpawnInterval = setInterval(spawnItem, 1500); // 1.5초마다 아이템 생성
+      }
+
+      /** 게임 오버 처리 */
+      function gameOver() {
+        isGameRunning = false;
+        clearInterval(gameLoopInterval);
+        clearInterval(itemSpawnInterval);
+
+        OVERLAY_MESSAGE.innerHTML = `게임 오버! 최종 점수: ${score}점`;
+        START_BUTTON.textContent = "다시 시작";
+        OVERLAY.classList.remove("fade-out");
+      }
+
+      /** 점수 및 목숨 UI 업데이트 */
+      function updateUI() {
+        SCORE_DISPLAY.textContent = `점수: ${score}`;
+        LIVES_DISPLAY.innerHTML = `목숨: ${"❤️".repeat(lives)}${"🤍".repeat(
+          MAX_LIVES - lives
+        )}`;
+      }
+
+      /** 목숨 감소 처리 */
+      function loseLife() {
+        if (!isGameRunning) return;
+        lives--;
+        updateUI();
+        if (lives <= 0) {
+          gameOver();
+        }
+      }
+
+      // ====================================================================
+      // 2. 아이템 (꿔바로우, 치즈볼) 관리
+      // ====================================================================
+
+      /** 새로운 아이템 생성 */
+      function spawnItem() {
+        if (!isGameRunning) return;
+
+        const gameWidth = GAME_AREA.clientWidth;
+
+        const isTarget = Math.random() < 0.7; // 70% 확률로 꿔바로우 (Target)
+        const type = isTarget ? "target" : "avoid";
+        const imgURL = isTarget ? GGWOBAROU_IMG_URL : CHEESEBALL_IMG_URL;
+
+        // X 위치: 화면 중앙 ~ 좌우 랜덤하게 시작
+        const startX = Math.random() * (gameWidth - ITEM_WIDTH);
+
+        // 초기 속도: 위로 솟아오르는 힘
+        const velocityY = 18 + Math.random() * 5;
+        const velocityX = (Math.random() - 0.5) * 6; // 좌우 이동 속도
+        const rotationSpeed = (Math.random() - 0.5) * 5; // 회전 속도
+
+        const itemEl = document.createElement("div");
+        itemEl.className = `food-item ${type}`;
+        // 이미지 태그 삽입
+        itemEl.innerHTML = `<img src="${imgURL}" class="w-full h-full object-cover rounded-full" alt="${
+          isTarget ? "꿔바로우" : "치즈볼"
+        }" onerror="this.onerror=null;this.src='${PLACEHOLDER_IMG}'">`;
+
+        // 아이템 데이터 객체
+        const item = {
+          id: itemCounter++,
+          element: itemEl,
+          x: startX,
+          // Y 위치: 물리 좌표계에서 아이템이 화면 아래에 위치하도록 초기화
+          y: -ITEM_HEIGHT,
+          vx: velocityX,
+          vy: velocityY,
+          rotation: 0,
+          vr: rotationSpeed,
+          isTarget: isTarget,
+          isSliced: false,
+        };
+
+        items.push(item);
+        GAME_AREA.appendChild(itemEl);
+
+        // *** 버그 수정 반영: 초기 위치를 즉시 설정하여 화면 밖에서 시작하도록 보장 ***
+        const domY = GAME_AREA.clientHeight - item.y - ITEM_HEIGHT;
+        item.element.style.transform = `translate3d(${item.x}px, ${domY}px, 0) rotate(${item.rotation}deg)`;
+      }
+
+      /** 아이템 위치 업데이트 (물리 계산) */
+      function updateItems() {
+        const gameHeight = GAME_AREA.clientHeight;
+        const gameWidth = GAME_AREA.clientWidth;
+
+        items.forEach((item) => {
+          if (item.isSliced) return;
+
+          // 중력 적용 (위쪽 속도를 감소시킴)
+          item.vy -= GRAVITY;
+
+          // 위치 업데이트
+          item.x += item.vx;
+          item.y += item.vy;
+          item.rotation += item.vr;
+
+          // DOM 업데이트: Y축을 물리 좌표계(바닥=0)에서 DOM 좌표계(천장=0)로 변환
+          const domY = gameHeight - item.y - ITEM_HEIGHT;
+
+          // translate3d를 사용하여 위치 업데이트 (하드웨어 가속)
+          item.element.style.transform = `translate3d(${item.x}px, ${domY}px, 0) rotate(${item.rotation}deg)`;
+
+          // 화면 밖으로 떨어진 경우 (놓친 경우 처리)
+          // 아이템이 바닥(Y=0) 아래로 완전히 내려가고 있을 때 놓친 것으로 간주
+          if (item.y < -ITEM_HEIGHT && item.vy < 0 && !item.isSliced) {
+            if (item.isTarget) {
+              // 꿔바로우를 놓쳤을 때 목숨 감소
+              loseLife();
+              showFeedback("MISS!", item.x, 0, "#e57373");
+            }
+            // 화면 밖으로 나갔으면 제거 대기
+            item.isSliced = true;
+            item.element.classList.add("fade-out");
+          }
+
+          // 좌우 경계 처리
+          if (item.x < 0 || item.x > gameWidth - ITEM_WIDTH) {
+            item.vx *= -0.8;
+            if (item.x < 0) item.x = 0;
+            if (item.x > gameWidth - ITEM_WIDTH)
+              item.x = gameWidth - ITEM_WIDTH;
+          }
+        });
+
+        // 화면 밖으로 나간 아이템 제거
+        items = items.filter((item) => item.y >= -2 * ITEM_HEIGHT);
+      }
+
+      // ====================================================================
+      // 3. 슬라이스 감지 및 이벤트 처리 (모바일/데스크톱 대응)
+      // ====================================================================
+
+      /** 슬라이스 시작 */
+      function startSlice(clientX, clientY) {
+        if (!isGameRunning) return;
+        isSlicing = true;
+
+        const rect = GAME_AREA.getBoundingClientRect();
+        lastX = clientX - rect.left;
+        lastY = clientY - rect.top;
+
+        SLICE_TRAIL.style.opacity = "1";
+        SLICE_TRAIL.style.width = "10px";
+        SLICE_TRAIL.style.height = "10px";
+        SLICE_TRAIL.style.left = `${lastX - 5}px`;
+        SLICE_TRAIL.style.top = `${lastY - 5}px`;
+      }
+
+      /** 슬라이스 중 이동 */
+      function moveSlice(clientX, clientY) {
+        if (!isSlicing || !isGameRunning) return;
+
+        const rect = GAME_AREA.getBoundingClientRect();
+        const currentX = clientX - rect.left;
+        const currentY = clientY - rect.top;
+
+        SLICE_TRAIL.style.left = `${currentX - 5}px`;
+        SLICE_TRAIL.style.top = `${currentY - 5}px`;
+
+        const dx = currentX - lastX;
+        const dy = currentY - lastY;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+
+        if (distance > 5) {
+          checkSliceCollision(lastX, lastY, currentX, currentY);
+        }
+
+        lastX = currentX;
+        lastY = currentY;
+      }
+
+      /** 슬라이스 종료 */
+      function endSlice() {
+        isSlicing = false;
+        SLICE_TRAIL.style.opacity = "0";
+      }
+
+      /** 슬라이스 경로와 아이템의 충돌 판정 */
+      function checkSliceCollision(x1, y1, x2, y2) {
+        const foodRadius = ITEM_WIDTH / 2;
+
+        items.forEach((item) => {
+          if (item.isSliced) return;
+
+          const itemRect = item.element.getBoundingClientRect();
+          const gameRect = GAME_AREA.getBoundingClientRect();
+          // DOM 좌표(천장=0) 기준 중심 좌표
+          const itemCenterX = itemRect.left - gameRect.left + foodRadius;
+          const itemCenterY = itemRect.top - gameRect.top + foodRadius;
+
+          const dist1 = Math.sqrt(
+            (x1 - itemCenterX) ** 2 + (y1 - itemCenterY) ** 2
+          );
+          const dist2 = Math.sqrt(
+            (x2 - itemCenterX) ** 2 + (y2 - itemCenterY) ** 2
+          );
+
+          if (dist1 < foodRadius || dist2 < foodRadius) {
+            handleSliceHit(item);
+          }
+        });
+      }
+
+      /** 아이템이 베어졌을 때 처리 */
+      function handleSliceHit(item) {
+        item.isSliced = true;
+        item.element.classList.add("fade-out");
+
+        if (item.isTarget) {
+          // 꿔바로우(Target)를 베었을 때: 점수 획득
+          score++;
+          updateUI();
+          showFeedback("+1", item.x, item.y, "#4caf50");
+        } else {
+          // 치즈볼(Avoid)을 베었을 때: 목숨 감소
+          loseLife();
+          showFeedback("X BOMB!", item.x, item.y, "#f44336");
+        }
+
+        setTimeout(() => {
+          item.element.remove();
+        }, 100);
+      }
+
+      /** 점수 획득/목숨 감소 시 피드백 표시 */
+      function showFeedback(text, x, y_physics, color) {
+        const gameHeight = GAME_AREA.clientHeight;
+        // 물리 Y 좌표(바닥=0)를 DOM Y 좌표(천장=0)로 변환
+        const domY = gameHeight - y_physics - ITEM_HEIGHT / 2;
+
+        const feedbackEl = document.createElement("div");
+        feedbackEl.textContent = text;
+        feedbackEl.className =
+          "absolute text-3xl font-extrabold transition-all duration-500 ease-out pointer-events-none";
+        feedbackEl.style.color = color;
+        feedbackEl.style.left = `${x}px`;
+        feedbackEl.style.top = `${domY}px`;
+        feedbackEl.style.zIndex = "50";
+
+        GAME_AREA.appendChild(feedbackEl);
+
+        setTimeout(() => {
+          feedbackEl.style.transform = "translateY(-50px) scale(1.5)";
+          feedbackEl.style.opacity = "0";
+        }, 10);
+
+        setTimeout(() => {
+          feedbackEl.remove();
+        }, 500);
+      }
+
+      // ====================================================================
+      // 4. 메인 루프 및 이벤트 리스너
+      // ====================================================================
+
+      /** 게임의 메인 루프 (60FPS) */
+      function gameLoop() {
+        if (isGameRunning) {
+          updateItems();
+        }
+      }
+
+      // --- 이벤트 리스너 설정 ---
+
+      START_BUTTON.addEventListener("click", startGame);
+
+      // --- 마우스 이벤트 (데스크톱) ---
+      GAME_AREA.addEventListener("mousedown", (e) =>
+        startSlice(e.clientX, e.clientY)
+      );
+      GAME_AREA.addEventListener("mousemove", (e) =>
+        moveSlice(e.clientX, e.clientY)
+      );
+      document.addEventListener("mouseup", endSlice);
+
+      // --- 터치 이벤트 (모바일) ---
+      GAME_AREA.addEventListener("touchstart", (e) => {
+        if (e.touches.length === 1) {
+          startSlice(e.touches[0].clientX, e.touches[0].clientY);
+        }
+      });
+
+      GAME_AREA.addEventListener("touchmove", (e) => {
+        e.preventDefault();
+        if (e.touches.length === 1) {
+          moveSlice(e.touches[0].clientX, e.touches[0].clientY);
+        }
+      });
+
+      document.addEventListener("touchend", endSlice);
+
+      window.onload = updateUI;
+    </script>
+  </body>
+</html>
